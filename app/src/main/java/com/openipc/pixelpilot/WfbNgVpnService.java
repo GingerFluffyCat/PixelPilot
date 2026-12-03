@@ -32,30 +32,54 @@ public class WfbNgVpnService extends VpnService {
     // Control flags
     private volatile boolean isRunning = false;
 
+    // The running instance, if any - see stopRunning().
+    private static volatile WfbNgVpnService running;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        running = this;
+    }
+
+    /**
+     * Takes the tunnel down if it is up (port of upstream PixelPilot #126). Not through
+     * startService(): Android 12+ refuses a service start from the background, and a stop sent
+     * that way is dropped with it. Not through stopService() either: once the interface is
+     * established the system holds its own binding to a VpnService. The service lives in this
+     * process, so closing it directly cannot be refused. Safe from anywhere, in any state.
+     */
+    public static void stopRunning() {
+        final WfbNgVpnService service = running;
+        if (service != null) {
+            service.shutDown();
+        }
+    }
+
+    /** Stops the worker threads, closes the interface and stops the service. */
+    private void shutDown() {
+        Log.i(TAG, "VPN Service stopping");
+        isRunning = false;
+        if (udpToVpnThread != null) {
+            udpToVpnThread.interrupt();
+        }
+        if (vpnToUdpThread != null) {
+            vpnToUdpThread.interrupt();
+        }
+        if (vpnInterface != null) {
+            try {
+                vpnInterface.close();
+            } catch (IOException e) {
+                Log.e(TAG, "Failed to close VPN interface", e);
+            }
+            vpnInterface = null;
+        }
+        stopSelf();
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && "STOP_SERVICE".equals(intent.getAction())) {
-            Log.i(TAG, "VPN Service stopping");
-            // Stop threads
-            isRunning = false;
-
-            if (udpToVpnThread != null) {
-                udpToVpnThread.interrupt();
-            }
-            if (vpnToUdpThread != null) {
-                vpnToUdpThread.interrupt();
-            }
-
-            // Close the interface
-            if (vpnInterface != null) {
-                try {
-                    vpnInterface.close();
-                } catch (IOException e) {
-                    Log.e(TAG, "Failed to close VPN interface", e);
-                }
-                vpnInterface = null;
-            }
-            stopSelf();
+            shutDown();
             return START_NOT_STICKY;
         }
 
@@ -211,6 +235,9 @@ public class WfbNgVpnService extends VpnService {
     public void onDestroy() {
         super.onDestroy();
         Log.i(TAG, "VPN Service destroyed");
+        if (running == this) {
+            running = null;
+        }
 
         // Stop threads
         isRunning = false;

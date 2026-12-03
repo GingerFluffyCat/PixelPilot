@@ -44,6 +44,26 @@ public class ApfpvVpnService extends VpnService {
      *  whether a settings SSH will travel over the dongle vs the phone's Wi-Fi. */
     public static volatile boolean sRunning = false;
 
+    // The running instance, if any - see stopRunning().
+    private static volatile ApfpvVpnService sInstance;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        sInstance = this;
+    }
+
+    /**
+     * Takes the TUN down if it is up, directly (port of upstream PixelPilot #126). Not via a
+     * STOP startService(): Android 12+ refuses service starts from a background app, and the stop
+     * went down with it - leaving the tunnel (and the process) alive. The service lives in this
+     * process, so closing it directly cannot be refused. Safe from anywhere, in any state.
+     */
+    public static void stopRunning() {
+        final ApfpvVpnService s = sInstance;
+        if (s != null) s.shutdown();
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && "STOP".equals(intent.getAction())) { shutdown(); return START_NOT_STICKY; }
@@ -51,7 +71,9 @@ public class ApfpvVpnService extends VpnService {
         // Only ONE Android VpnService can hold the TUN at a time. If the WFB-ng VPN is up (or was
         // started this session) it captures the routing table and our 192.168.0.1/32 route never
         // takes effect → SSH/LQ to the VTX silently go nowhere. Tear it down before we establish.
-        try { stopService(new Intent(this, WfbNgVpnService.class)); } catch (Exception ignored) {}
+        // Directly: stopService() leaves an established VpnService running (the system holds its
+        // own binding to it until the interface is closed).
+        WfbNgVpnService.stopRunning();
         // Use the dongle's ACTUAL DHCP lease as the TUN address. If the TUN sources from an IP the
         // dongle didn't lease (the old hardcoded .10), the VTX can't ARP/route replies back to it →
         // SSH times out and aalink ignores the LQ (both need the round-trip). Fall back to .10 only
@@ -136,6 +158,10 @@ public class ApfpvVpnService extends VpnService {
         stopSelf();
     }
 
-    @Override public void onDestroy() { super.onDestroy(); shutdown(); }
+    @Override public void onDestroy() {
+        super.onDestroy();
+        shutdown();
+        if (sInstance == this) sInstance = null;
+    }
     @Override public void onRevoke()  { super.onRevoke();  shutdown(); }
 }

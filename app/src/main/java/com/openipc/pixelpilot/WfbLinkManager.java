@@ -133,6 +133,10 @@ public class WfbLinkManager extends BroadcastReceiver {
     public synchronized void refreshAdapters() {
         if (!autoStart) return;   // not in WFB mode — leave the dongle to APFPV
         Map<String, UsbDevice> attachedAdapters = getAttachedAdapters();
+        if (attachedAdapters == null) {
+            Log.e(TAG, "Could not read the usb device filter, skipping adapter refresh.");
+            return;
+        }
 
         boolean missingPermissions = false;
         android.hardware.usb.UsbManager usbManager =
@@ -141,8 +145,12 @@ public class WfbLinkManager extends BroadcastReceiver {
             if (!usbManager.hasPermission(entry.getValue())) {
                 binding.tvMessage.setVisibility(View.VISIBLE);
                 binding.tvMessage.setText("No permission for wifi adapter(s) " + entry.getValue().getDeviceName());
+                // Android 14 won't deliver a PendingIntent built from an implicit intent to a
+                // runtime-registered receiver, so the permission answer never arrived (upstream #116).
+                Intent permissionIntent = new Intent(WfbLinkManager.ACTION_USB_PERMISSION)
+                        .setPackage(context.getPackageName());
                 PendingIntent pendingIntent = PendingIntent.getBroadcast(context, 0,
-                        new Intent(WfbLinkManager.ACTION_USB_PERMISSION), PendingIntent.FLAG_IMMUTABLE);
+                        permissionIntent, PendingIntent.FLAG_IMMUTABLE);
                 usbManager.requestPermission(entry.getValue(), pendingIntent);
                 missingPermissions = true;
             }
@@ -164,16 +172,24 @@ public class WfbLinkManager extends BroadcastReceiver {
         }
 
         // Starts newly attached adapters.
+        boolean startFailed = false;
         for (Map.Entry<String, UsbDevice> entry : attachedAdapters.entrySet()) {
             if (activeWifiAdapters.containsKey(entry.getKey())) {
                 continue;
             }
-            startAdapter(entry.getValue());
-            activeWifiAdapters.put(entry.getKey(), entry.getValue());
+            // Only track it as active if it actually came up; otherwise a failed adapter is never
+            // retried on the next refresh (upstream #116).
+            if (startAdapter(entry.getValue())) {
+                activeWifiAdapters.put(entry.getKey(), entry.getValue());
+            } else {
+                startFailed = true;
+            }
         }
 
         if (activeWifiAdapters.isEmpty()) {
-            String text = "No compatible wifi adapter found.";
+            String text = startFailed
+                    ? "Wifi adapter found but could not be started - see the log."
+                    : "No compatible wifi adapter found.";
             binding.tvMessage.setText(text);
             binding.tvMessage.setVisibility(View.VISIBLE);
 

@@ -210,8 +210,11 @@ public class LinkModeCoordinator {
         }
         // Present: ensure USB permission (re-granted per attach), then (re)start.
         if (!usbManager.hasPermission(dongle)) {
+            // Explicit package: Android 14 drops implicit PendingIntents to runtime receivers, so the
+            // permission answer (and the restart it triggers) never arrived (upstream #116).
             PendingIntent pi = PendingIntent.getBroadcast(context, 0,
-                new Intent(WfbLinkManager.ACTION_USB_PERMISSION), PendingIntent.FLAG_IMMUTABLE);
+                new Intent(WfbLinkManager.ACTION_USB_PERMISSION).setPackage(context.getPackageName()),
+                PendingIntent.FLAG_IMMUTABLE);
             usbManager.requestPermission(dongle, pi);
             return;   // permission grant triggers another hotplug pass
         }

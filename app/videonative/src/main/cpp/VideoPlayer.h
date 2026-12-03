@@ -83,7 +83,16 @@ class VideoPlayer
 
     // DVR attributes
     int                     dvr_fd;
-    std::queue<NALU>        naluQueue;
+    // A DVR frame that OWNS its bytes (port of upstream PixelPilot #115). The queue used to hold
+    // plain NALUs pointing at `new uint8_t[]` copies that nothing ever freed - one heap buffer
+    // leaked per recorded frame (and on every drop when the queue was full).
+    struct DvrNalu
+    {
+        std::vector<uint8_t>                  data;
+        bool                                  isH265;
+        std::chrono::steady_clock::time_point creationTime;
+    };
+    std::queue<DvrNalu>     naluQueue;
     std::mutex              mtx;
     std::condition_variable cv;
     bool                    stopFlag = false;
@@ -110,7 +119,7 @@ class VideoPlayer
         cv.notify_one();
     }
 
-    void enqueueNALU(const NALU& nalu)
+    void enqueueNALU(DvrNalu&& nalu)
     {
         {
             std::lock_guard<std::mutex> lock(mtx);
@@ -118,7 +127,7 @@ class VideoPlayer
             // drop the new NALU — the recording loses frames rather than the app crashing; the live
             // decode path is unaffected (this queue only feeds the MP4 writer).
             if (naluQueue.size() >= 500) return;
-            naluQueue.push(nalu);
+            naluQueue.push(std::move(nalu));
         }
         cv.notify_one();
     }

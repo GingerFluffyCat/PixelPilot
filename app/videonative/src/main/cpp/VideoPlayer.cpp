@@ -144,16 +144,16 @@ void VideoPlayer::processQueue()
         }
         if (!naluQueue.empty())
         {
-            NALU nalu = naluQueue.front();
             if (framerate == 0)
             {
                 if (latestDecodingInfo.currentFPS <= 0)
                 {
                     continue;
                 }
+                const bool frontIsH265 = naluQueue.front().isH265;
                 if (MP4E_STATUS_OK !=
                     mp4_h26x_write_init(
-                        &mp4wr, mux, latestVideoRatio.width, latestVideoRatio.height, nalu.IS_H265_PACKET))
+                        &mp4wr, mux, latestVideoRatio.width, latestVideoRatio.height, frontIsH265))
                 {
                     __android_log_print(ANDROID_LOG_DEBUG, TAG, "error: mp4_h26x_write_init failed");
                 }
@@ -165,8 +165,9 @@ void VideoPlayer::processQueue()
                     framerate,
                     latestVideoRatio.width,
                     latestVideoRatio.height,
-                    nalu.IS_H265_PACKET);
+                    frontIsH265);
             }
+            DvrNalu nalu = std::move(naluQueue.front());
             naluQueue.pop();
             lock.unlock();
             // Sample timestamp from the NALU's real creation time (steady_clock), NOT a fixed
@@ -184,7 +185,7 @@ void VideoPlayer::processQueue()
             unsigned sampleDur = (ts90k > lastTs90k) ? (ts90k - lastTs90k) : 0;
             lastTs90k = ts90k;
             // Process the NALU
-            auto res = mp4_h26x_write_nal(&mp4wr, nalu.getData(), nalu.getSize(), sampleDur);
+            auto res = mp4_h26x_write_nal(&mp4wr, nalu.data.data(), (int) nalu.data.size(), sampleDur);
             if (MP4E_STATUS_OK != res)
             {
                 __android_log_print(ANDROID_LOG_DEBUG, TAG, "mp4_h26x_write_nal failed with %d", res);
@@ -258,10 +259,12 @@ void VideoPlayer::onNewRTPData(const uint8_t* data, const std::size_t data_lengt
         {
             audioDecoder.enqueueAudio(packet_data, packet_length);
             // Also capture the raw Opus payload for the DVR recording when one is active.
-            if (isRecording() && packet_length > 12)
+            size_t opOff = 0, opLen = 0;
+            if (isRecording() && rtpPayloadBounds(packet_data, packet_length, opOff, opLen))
             {
-                const uint8_t* op    = packet_data + 12;  // strip RTP header (matches AudioDecoder)
-                int            oplen = (int) packet_length - 12;
+                // Real RTP header length (CSRC/extension/padding), same parser as AudioDecoder.
+                const uint8_t* op    = packet_data + opOff;
+                int            oplen = (int) opLen;
                 int            fs    = opus_packet_get_samples_per_frame(op, 48000);
                 int            nf    = opus_packet_get_nb_frames(op, oplen);
                 enqueueAudioForRecording(op, oplen, (fs > 0 && nf > 0) ? fs * nf : 960);
@@ -310,10 +313,9 @@ void VideoPlayer::onNewNALU(const NALU& nalu)
                             (int) latestDecodingInfo.currentFPS, 8000000, nullptr, 0,
                             [this](const uint8_t* d, size_t s, bool h265)
                             {
-                                uint8_t* cpy = new uint8_t[s];
-                                memcpy(cpy, d, s);
-                                NALU n(cpy, s, h265);
-                                enqueueNALU(n);
+                                // Owning copy: the writer thread outlives this callback's buffer.
+                                enqueueNALU(DvrNalu{std::vector<uint8_t>(d, d + s), h265,
+                                                    std::chrono::steady_clock::now()});
                             },
                             nalu.IS_H265_PACKET);
     }

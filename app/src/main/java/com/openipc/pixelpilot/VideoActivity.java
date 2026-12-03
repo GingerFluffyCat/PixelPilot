@@ -895,7 +895,7 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
             if (consent != null) {
                 startActivityForResult(consent, 101);
             } else {
-                startService(new Intent(this, ApfpvVpnService.class));
+                startServiceIfAllowed(new Intent(this, ApfpvVpnService.class));
             }
         } catch (Exception e) {
             Log.w(TAG, "ensureVtxRouteConsent: " + e.getMessage());
@@ -912,13 +912,13 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
             if (consent != null) {
                 startActivityForResult(consent, 101);   // -> onActivityResult starts the service
             } else {
-                startService(new Intent(this, ApfpvVpnService.class));
+                startServiceIfAllowed(new Intent(this, ApfpvVpnService.class));
                 Toast.makeText(this, "VTX route via dongle: ON", Toast.LENGTH_SHORT).show();
             }
             return true;
         });
         s.add("Disable").setOnMenuItemClickListener(i -> {
-            startService(new Intent(this, ApfpvVpnService.class).setAction("STOP"));
+            ApfpvVpnService.stopRunning();
             Toast.makeText(this, "VTX route via dongle: OFF", Toast.LENGTH_SHORT).show();
             return true;
         });
@@ -2130,6 +2130,26 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
     // ----------------------------------------------------------------------------
     // VPN SERVICE
     // ----------------------------------------------------------------------------
+    /**
+     * Starts a service, or does nothing if the app is in the background (port of upstream
+     * PixelPilot #126). Android 12+ refuses a service start from a background app with
+     * BackgroundServiceStartNotAllowedException, and this activity can be created in the
+     * background (the USB filter launches it when the dongle is plugged in with the screen off)
+     * - the exception escaped onCreate()/onResume() and took the app down. Nothing is lost:
+     * onResume() starts the tunnel again once the app is in front.
+     */
+    private boolean startServiceIfAllowed(Intent intent) {
+        try {
+            startService(intent);
+            return true;
+        } catch (IllegalStateException e) {
+            // BackgroundServiceStartNotAllowedException extends IllegalStateException; catching
+            // the parent avoids naming an API-31 class below minSdk.
+            Log.w(TAG, "not starting " + intent.getComponent() + " from the background", e);
+            return false;
+        }
+    }
+
     private void startVpnService() {
         // VPN is only needed for WFB mode (raw WiFi frames). In APFPV dongle mode,
         // the dongle handles the link — the VPN just wastes a service start and
@@ -2144,12 +2164,7 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
         if (intent != null) {
             startActivityForResult(intent, VPN_REQUEST_CODE);
         } else {
-            Intent serviceIntent = new Intent(this, WfbNgVpnService.class);
-            try {
-                startService(serviceIntent);
-            } catch (IllegalStateException e) {
-                android.util.Log.w("VideoActivity", "Cannot start VPN (background): " + e);
-            }
+            startServiceIfAllowed(new Intent(this, WfbNgVpnService.class));
         }
     }
 
@@ -2338,15 +2353,14 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
         } else if (requestCode == 100) {  // VPN_REQUEST_CODE is 100
             if (resultCode == RESULT_OK) {
                 // VPN permission granted, start the VPN service
-                Intent serviceIntent = new Intent(this, WfbNgVpnService.class);
-                startService(serviceIntent);
+                startServiceIfAllowed(new Intent(this, WfbNgVpnService.class));
             } else {
                 // VPN permission not granted
                 Log.e(TAG, "VPN permission was not granted by the user.");
             }
         } else if (requestCode == 101) {  // APFPV VTX-route VPN consent
             if (resultCode == RESULT_OK) {
-                startService(new Intent(this, ApfpvVpnService.class));
+                startServiceIfAllowed(new Intent(this, ApfpvVpnService.class));
                 Toast.makeText(this, "VTX route via dongle: ON", Toast.LENGTH_SHORT).show();
             } else {
                 Log.e(TAG, "APFPV VTX-route VPN consent denied.");
@@ -2921,11 +2935,10 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
         // always tear down on pause so resume's start() does a real reconnect.
         if (apfpvWifiManager != null) apfpvWifiManager.stop();
 
-        // Stop VPN service
+        // Stop VPN service - directly, not with a STOP_SERVICE start, which Android can refuse
+        // from the background (upstream #126). See WfbNgVpnService.stopRunning().
         Log.w(TAG, "onPause: stopping service");
-        Intent intent = new Intent(this, WfbNgVpnService.class);
-        intent.setAction("STOP_SERVICE");
-        startService(intent);
+        WfbNgVpnService.stopRunning();
 
         // Also stop the APFPV (dongle) TUN. It was leaking: only WfbNgVpnService was stopped here,
         // so on APFPV/dongle mode ApfpvVpnService kept running after the activity closed. Because a
@@ -2934,8 +2947,9 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
         // next launch reused that stale process and fought it for the dongle (restart churn, no
         // MSP/aalink data, overlays blank). Only an explicit force-stop cleaned it, which is why it
         // worked when launched via adb but not when the user tapped the icon. Stopping it here lets
-        // the process die cleanly so every relaunch is a fresh start.
-        startService(new Intent(this, ApfpvVpnService.class).setAction("STOP"));
+        // the process die cleanly so every relaunch is a fresh start. Directly, so a stop from the
+        // background can't be refused (upstream #126).
+        ApfpvVpnService.stopRunning();
     }
 
     @Override
