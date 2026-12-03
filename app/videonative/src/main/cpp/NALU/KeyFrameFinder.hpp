@@ -90,6 +90,14 @@ class KeyFrameFinder
         buff.insert(buff.end(), nalu.getData(), nalu.getData() + nalu.getSize());
     }
 
+    // Forget SPS/PPS but keep the VPS: used on a mid-stream resolution change, where the new
+    // VPS has already gone by (it precedes the SPS) and the next IDR could be a full GOP away.
+    void dropSpsPps()
+    {
+        SPS = nullptr;
+        PPS = nullptr;
+    }
+
     void reset()
     {
         SPS = nullptr;

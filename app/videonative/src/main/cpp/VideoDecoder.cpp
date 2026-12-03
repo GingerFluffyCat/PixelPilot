@@ -106,6 +106,51 @@ void VideoDecoder::interpretNALU(const NALU& nalu)
         mKeyFrameFinder.saveIfKeyFrame(nalu);
         return;
     }
+    // Mid-stream resolution change (VTX camera mode switched, e.g. 720p120 -> 1080p90): the codec
+    // was configured from the FIRST SPS and the UI/DVR were told that size; a new SPS just got fed
+    // into the running codec, so the app kept reporting (and sizing for) the old resolution. Keep the
+    // latest VPS/PPS while running and, when an SPS with a different size arrives, tear the codec
+    // down (keeping the surface) so the not-configured path below rebuilds it from the new SPS/PPS.
+    if ((decoder.configured[0] || decoder.configured[1]) && (nalu.isPPS() || (nalu.IS_H265_PACKET && nalu.isVPS())))
+    {
+        mKeyFrameFinder.saveIfKeyFrame(nalu);
+    }
+    if ((decoder.configured[0] || decoder.configured[1]) && nalu.isSPS())
+    {
+        const auto wh = nalu.getVideoWidthHeightSPS();
+        if (mConfiguredWH[0] != 0 && (wh[0] != mConfiguredWH[0] || wh[1] != mConfiguredWH[1] || mConfiguredH265 != IS_H265))
+        {
+            __android_log_print(ANDROID_LOG_WARN, "VideoDecoder", "stream changed %dx%d%s -> %dx%d%s: reconfiguring decoder",
+                mConfiguredWH[0], mConfiguredWH[1], mConfiguredH265 ? " h265" : " h264", wh[0], wh[1], IS_H265 ? " h265" : " h264");
+            for (int idx = 0; idx < 2; idx++)
+            {
+                if (!decoder.configured[idx]) continue;
+                // stop -> the output loop's dequeue errors out and it exits -> join -> only then
+                // delete, so checkOutputLoop never touches a freed codec.
+                {
+                    std::lock_guard<std::mutex> flushLock(mCodecFlushMtx[idx]);
+                    decoder.configured[idx] = false;
+                    AMediaCodec_stop(decoder.codec[idx]);
+                }
+                if (mCheckOutputThread[idx] && mCheckOutputThread[idx]->joinable())
+                {
+                    mCheckOutputThread[idx]->join();
+                    mCheckOutputThread[idx].reset();
+                }
+                {
+                    std::lock_guard<std::mutex> flushLock(mCodecFlushMtx[idx]);
+                    AMediaCodec_delete(decoder.codec[idx]);
+                    decoder.codec[idx] = nullptr;
+                }
+            }
+            {
+                std::lock_guard<std::mutex> qlk(mFeedQueueMtx);
+                mFeedQueue.clear();   // old-resolution NALUs are useless to the new codec
+            }
+            // Keep the VPS (it precedes the SPS in the same IDR group); SPS/PPS come fresh.
+            mKeyFrameFinder.dropSpsPps();
+        }
+    }
     if (decoder.configured[0] || decoder.configured[1])
     {
         // Enqueue a COPY (fast: one vector alloc+memcpy, no AMediaCodec calls) for the dedicated
@@ -331,6 +376,9 @@ void VideoDecoder::configureStartDecoder(int idx)
         __android_log_print(ANDROID_LOG_DEBUG, "GLFanoutDbg", "configure idx=%d fw=%d fh=%d cb=%d", idx, fw, fh,
                             (int) (onDecoderRatioChangedCallback != nullptr));
         if (onDecoderRatioChangedCallback != nullptr && fw != 0 && fh != 0) onDecoderRatioChangedCallback({fw, fh});
+        mConfiguredWH[0] = fw;
+        mConfiguredWH[1] = fh;
+        mConfiguredH265  = IS_H265;
     }
 
     MLOGD << "Configuring decoder:" << AMediaFormat_toString(format);

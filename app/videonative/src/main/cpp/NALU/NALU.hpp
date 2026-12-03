@@ -284,15 +284,50 @@ class NALU
         assert(isSPS());
         if (IS_H265_PACKET)
         {
-            return {1280, 720};
-            //            auto sps=h265nal::H265SpsParser::ParseSps(&getData()[6],getSize()-6);
-            //            if(sps!=absl::nullopt){
-            //                std::array<int,2>
-            //                ret={(int)sps->pic_width_in_luma_samples,(int)sps->pic_height_in_luma_samples}; return
-            //                ret;
-            //            }
-            //            MLOGE<<"Couldn't parse h265 sps";
-            //            return {640,480};
+            // Real H.265 SPS resolution parse. This used to return a hardcoded {1280,720}, so every
+            // HEVC stream was configured (and reported to the UI/DVR) as 720p whatever the camera
+            // sent -- 1080p90 and 816p120 both showed up as "720p". Reads the rbsp up to
+            // pic_width/height_in_luma_samples + the conformance (crop) window.
+            const uint8_t* d = getDataWithoutPrefix();   // [0..1]=nal header, [2..]=rbsp
+            const int      n = (int) getSize() - get_nalu_prefix_size();
+            std::vector<uint8_t> rbsp;
+            rbsp.reserve(n > 0 ? n : 0);
+            for (int i = 2; i < n; i++)
+            {
+                if (i >= 4 && d[i] == 0x03 && d[i - 1] == 0x00 && d[i - 2] == 0x00) continue;  // de-emulate
+                rbsp.push_back(d[i]);
+            }
+            size_t bp = 0;
+            auto   u1 = [&]() -> uint32_t {
+                uint32_t b = (bp / 8 < rbsp.size()) ? ((rbsp[bp / 8] >> (7 - (bp & 7))) & 1u) : 0u;
+                bp++;
+                return b;
+            };
+            auto un = [&](int c) -> uint32_t { uint32_t v = 0; for (int i = 0; i < c; i++) v = (v << 1) | u1(); return v; };
+            auto ue = [&]() -> uint32_t {
+                int z = 0; while (u1() == 0 && z < 32 && bp < rbsp.size() * 8) z++;
+                return ((1u << z) - 1u) + (z ? un(z) : 0u);
+            };
+            un(4);                                   // sps_video_parameter_set_id
+            const uint32_t maxSub = un(3);           // sps_max_sub_layers_minus1
+            u1();                                    // sps_temporal_id_nesting_flag
+            bp += 88;                                // general profile (2+1+5+32+4+43+1 bits)
+            bp += 8;                                 // general_level_idc
+            bool subProf[8] = {false}, subLvl[8] = {false};
+            for (uint32_t i = 0; i < maxSub; i++) { subProf[i] = u1(); subLvl[i] = u1(); }
+            if (maxSub > 0) bp += 2 * (8 - maxSub);  // reserved_zero_2bits
+            for (uint32_t i = 0; i < maxSub; i++) { if (subProf[i]) bp += 88; if (subLvl[i]) bp += 8; }
+            ue();                                    // sps_seq_parameter_set_id
+            const uint32_t chroma = ue();            // chroma_format_idc
+            if (chroma == 3) u1();                   // separate_colour_plane_flag
+            const uint32_t w = ue(), h = ue();       // pic_width/height_in_luma_samples
+            uint32_t cl = 0, cr = 0, ct = 0, cb = 0;
+            if (u1()) { cl = ue(); cr = ue(); ct = ue(); cb = ue(); }  // conformance_window
+            const int subW = (chroma == 1 || chroma == 2) ? 2 : 1, subH = (chroma == 1) ? 2 : 1;
+            int W = (int) w - subW * (int) (cl + cr);
+            int H = (int) h - subH * (int) (ct + cb);
+            if (W <= 0 || H <= 0 || W > 8192 || H > 8192) return {1280, 720};
+            return {W, H};
         }
         else
         {

@@ -178,6 +178,10 @@ class VideoDecoder
     // The input pipe is closed until we set a valid surface
     bool                           inputPipeClosed = true;
     std::mutex                     mMutexInputPipe;
+    // Size/codec the running decoder was configured with (from its SPS); a new SPS that differs
+    // triggers a rebuild in interpretNALU (mid-stream camera-mode change).
+    int                            mConfiguredWH[2] = {0, 0};
+    bool                           mConfiguredH265  = false;
     // Serializes AMediaCodec_flush (checkOutputLoop / output thread) against
     // AMediaCodec_dequeueInputBuffer (feedDecoder / parse thread). Concurrent flush + input-dequeue
     // trips the framework CHECK "MediaCodec.cpp:4310 findSize(index)" and abort()s — seen under
