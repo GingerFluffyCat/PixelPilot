@@ -668,56 +668,37 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
         // Link mode FIRST — it decides the transport (WFB / APFPV dongle /
         // APFPV phone Wi-Fi) and therefore which of the items below apply.
         setupLinkModeSubMenu(popup);   // WFB-ng <-> APFPV transport toggle
-        setupApfpvSubMenu(popup);      // APFPV ssid/pw + tools — placed right under Link Mode (APFPV modes only)
+        if (apfpvMode) {
+            // APFPV: the VTX is the AP. Everything that matters on the air side is in these three
+            // items (air_man_ap + aalinkFPV web API over the dongle's own TCP, or phone Wi-Fi):
+            // channel/width (CSA, the ground follows), the validated camera modes, and the dialog
+            // for throughput / TX power / hysteresis / GOP. Then the ground-side link status.
+            setupApfpvChannelSubMenu(popup);
+            setupCameraModeSubMenu(popup);
+            popup.getMenu().add("VTX settings…").setOnMenuItemClickListener(i -> {
+                new com.openipc.pixelpilot.apfpv.VtxSettingsDialog(this, vtxControl()).show();
+                return true;
+            });
+            setupApfpvSubMenu(popup);  // "APFPV link": status, SSID/password, reconnect, route
+        } else {
+            // WFB-ng: the ground's radio channel/width, key, adaptive link and the air WFB knobs.
+            setupChannelSubMenu(popup);
+            setupBandwidthSubMenu(popup);
+            setupWFBSubMenu(popup);
+            setupAdaptiveLinkSubMenu(popup);
+            setupAirWfbngSubMenu(popup);   // air mcs/fec_k/fec_n/air_channel/width/mlink
+            if (isMtkDevice()) setupVideoFlushSubMenu(popup);
+        }
 
-        // VR submenu
-        setupVRSubMenu(popup);
-
-        // Channel submenu — picks the primary 20 MHz channel the dongle arms to
-        setupChannelSubMenu(popup);
-
-        // Bandwidth submenu — 20/40/80 MHz (must match the VTX's actual operating width)
-        setupBandwidthSubMenu(popup);
+        // Display / ground features (both modes)
+        setupOSDSubMenu(popup);
         setupOsdFontSubMenu(popup);
         setupSoundSubMenu(popup);
-
-        // OSD submenu
-        setupOSDSubMenu(popup);
-
-        // Overshoot Fix reversal (colortrans un-wash) — undoes the VTX _colortrans.bin washout.
-        setupColortransSubMenu(popup);
-
-        // Route VTX (192.168.0.1) SSH/HTTP through the dongle so menu settings apply on the
-        // dongle path (not just phone-Wi-Fi). No-op unless the dongle link is up.
-        setupVtxRouteSubMenu(popup);
-
-        // Video flush (ms) — MediaTek only (the stale-frame flush is on the MTK decode path).
-        if (isMtkDevice()) {
-            setupVideoFlushSubMenu(popup);
-        }
-
-        // WFB-NG gs.key — only meaningful in WFB mode; APFPV uses WPA2 creds.
-        if (!apfpvMode) {
-            setupWFBSubMenu(popup);
-        }
-
-        // Adaptive link submenu
-        setupAdaptiveLinkSubMenu(popup);
-
-        // --- APFPV integration: the GS-menu knobs (air wfbng knobs for wfb;
-        //     full apfpv set for apfpv modes) ---
-        setupAirWfbngSubMenu(popup);   // air mcs/fec_k/fec_n/air_channel/width/mlink
-
-        // Recording submenu
         setupRecordingSubMenu(popup);
-
-        // Drone submenu
-        setupDroneSubMenu(popup);
-
-        // UDP Forwarding submenu
+        setupVRSubMenu(popup);
+        setupColortransSubMenu(popup);   // undoes the VTX "Overshoot Fix" washout
+        setupDroneSubMenu(popup);        // VTX web UI
         setupUdpForwardingSubMenu(popup);
-
-        // Help submenu
         setupHelpSubMenu(popup);
 
         popup.show();
@@ -780,6 +761,51 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
     /**
      * Submenu that lists available channels and allows the user to select one.
      */
+    /** VTX control transport for the current APFPV mode: the dongle's own IP stack, or the
+     *  phone's Wi-Fi. Login = the VTX web UI's (OpenIPC default root / 12345). */
+    private com.openipc.pixelpilot.apfpv.VtxControl vtxControl() {
+        com.openipc.pixelpilot.apfpv.VtxControl.Transport t =
+                (linkMode == LinkModeCoordinator.Mode.APFPV_WIFI)
+                        ? com.openipc.pixelpilot.apfpv.VtxControl.overWifi(this)
+                        : com.openipc.pixelpilot.apfpv.VtxControl.overDongle();
+        com.openipc.pixelpilot.apfpv.AirSshClient creds = new com.openipc.pixelpilot.apfpv.AirSshClient();
+        return new com.openipc.pixelpilot.apfpv.VtxControl(t, creds.user, creds.pass);
+    }
+
+    /** APFPV: the VTX's AP channel/width via air_man_ap (the ground follows the CSA). */
+    private void setupApfpvChannelSubMenu(PopupMenu popup) {
+        SharedPreferences pp = getSharedPreferences("pixelpilot", MODE_PRIVATE);
+        int ch = pp.getInt("apfpv_channel", 36), bw = pp.getInt("apfpv_bandwidth", 20);
+        SubMenu m = popup.getMenu().addSubMenu("APFPV channel / width (" + ch + " · " + bw + " MHz)");
+        String cur = com.openipc.pixelpilot.apfpv.VtxSettingsDialog.currentLabel(ch, bw);
+        for (String[] c : com.openipc.pixelpilot.apfpv.VtxControl.CHANNELS) {
+            MenuItem it = m.add(c[0]);
+            it.setCheckable(true);
+            it.setChecked(c[1].equals(cur));
+            it.setOnMenuItemClickListener(i -> {
+                com.openipc.pixelpilot.apfpv.VtxSettingsDialog.applyChannel(this, vtxControl(), c[1], null);
+                return true;
+            });
+        }
+    }
+
+    /** APFPV: camera resolution + fps as ONE choice - only the validated modes. */
+    private void setupCameraModeSubMenu(PopupMenu popup) {
+        int cur = getSharedPreferences("pixelpilot", MODE_PRIVATE).getInt("apfpv_camera_mode", 0);
+        com.openipc.pixelpilot.apfpv.VtxControl.CameraMode[] modes = com.openipc.pixelpilot.apfpv.VtxControl.CAMERA_MODES;
+        SubMenu m = popup.getMenu().addSubMenu("Camera mode (" + modes[Math.max(0, Math.min(cur, modes.length - 1))].label + ")");
+        for (int i = 0; i < modes.length; i++) {
+            final int idx = i;
+            MenuItem it = m.add(modes[i].label);
+            it.setCheckable(true);
+            it.setChecked(i == cur);
+            it.setOnMenuItemClickListener(x -> {
+                com.openipc.pixelpilot.apfpv.VtxSettingsDialog.applyCameraMode(this, vtxControl(), idx, null);
+                return true;
+            });
+        }
+    }
+
     private void setupChannelSubMenu(PopupMenu popup) {
         SubMenu chnMenu = popup.getMenu().addSubMenu("Channel");
         int channelPref = getChannel(this);
@@ -900,28 +926,6 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
         } catch (Exception e) {
             Log.w(TAG, "ensureVtxRouteConsent: " + e.getMessage());
         }
-    }
-
-    /** Route VTX traffic (192.168.0.1) through the dongle via ApfpvVpnService, so AirSshClient
-     *  menu settings reach the VTX on the dongle path. Enable does the VpnService consent flow
-     *  (result handled in onActivityResult, request 101); Disable tears the TUN down. */
-    private void setupVtxRouteSubMenu(PopupMenu popup) {
-        SubMenu s = popup.getMenu().addSubMenu("VTX route via dongle (SSH)");
-        s.add("Enable — route 192.168.0.1 via dongle").setOnMenuItemClickListener(i -> {
-            Intent consent = VpnService.prepare(this);
-            if (consent != null) {
-                startActivityForResult(consent, 101);   // -> onActivityResult starts the service
-            } else {
-                startServiceIfAllowed(new Intent(this, ApfpvVpnService.class));
-                Toast.makeText(this, "VTX route via dongle: ON", Toast.LENGTH_SHORT).show();
-            }
-            return true;
-        });
-        s.add("Disable").setOnMenuItemClickListener(i -> {
-            ApfpvVpnService.stopRunning();
-            Toast.makeText(this, "VTX route via dongle: OFF", Toast.LENGTH_SHORT).show();
-            return true;
-        });
     }
 
     /**
@@ -1318,109 +1322,40 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
     /** Full APFPV controls: connection (ssid/pw) + aalink + camera, when in APFPV mode. */
     private void setupApfpvSubMenu(PopupMenu popup) {
         if (!apfpvMode) return;   // only relevant in APFPV mode
-        com.openipc.pixelpilot.apfpv.ApfpvSettings cfg = loadApfpvSettings();
-        // Air config goes over SSH (192.168.0.1), exactly like the OpenIPC GS
-        // gsmenu (wifibroadcast cli / cli + killall majestic / sed aalink.conf).
-        final com.openipc.pixelpilot.apfpv.AirSshClient ssh = new com.openipc.pixelpilot.apfpv.AirSshClient();
-        ssh.useApfpvHost();
-
-        // APFPV connection actions (simple items on the main menu, gs-style)
-        SubMenu m = popup.getMenu().addSubMenu("APFPV");
-        m.add("SSID / Password...").setOnMenuItemClickListener(i -> { showApfpvCredsDialog(); return true; });
-        // Antenna gain entry (dBi, default 6) — feeds the EIRP-compliant TX power
-        // below. EIRP = conducted + gain, so a higher-gain antenna LOWERS the
-        // commanded conducted power to hold the legal cap.
-        float gainNow = getSharedPreferences("pixelpilot", MODE_PRIVATE)
-                .getFloat("antenna_gain_db", (float) com.openipc.pixelpilot.apfpv.RfLimits.DEFAULT_ANTENNA_GAIN_DB);
-        m.add(String.format(java.util.Locale.US, "Antenna gain: %.0f dBi…", gainNow))
-            .setOnMenuItemClickListener(i -> { showAntennaGainDialog(); return true; });
-        // One-tap DE legal APFPV RF (dongle only — phone-Wi-Fi mode is regulated by
-        // the OS). 5.2 GHz UNII-1 ch40 (centered, in 5170-5250), 20 MHz (200 mW
-        // EIRP under the PSD cap). TX index derived from 200 mW EIRP MINUS the
-        // configured antenna gain. EIRP still depends on the real antenna — verify.
-        m.add("Apply DE legal limits").setOnMenuItemClickListener(i -> {
-            float gain = getSharedPreferences("pixelpilot", MODE_PRIVATE)
-                    .getFloat("antenna_gain_db", (float) com.openipc.pixelpilot.apfpv.RfLimits.DEFAULT_ANTENNA_GAIN_DB);
-            int idx = com.openipc.pixelpilot.apfpv.RfLimits.legalIndex(
-                    com.openipc.pixelpilot.apfpv.RfLimits.EIRP_APFPV_DBM, gain);
-            double cond = com.openipc.pixelpilot.apfpv.RfLimits.conductedDbm(
-                    com.openipc.pixelpilot.apfpv.RfLimits.EIRP_APFPV_DBM, gain);
-            getSharedPreferences("pixelpilot", MODE_PRIVATE).edit()
-                .putInt("apfpv_channel", 40).putInt("apfpv_bandwidth", 20).apply();
-            getSharedPreferences("general", MODE_PRIVATE).edit()
-                .putInt("adaptive_tx_power", idx).apply();
-            if (apfpvLinkManager != null) {
-                apfpvLinkManager.setChannel(40);
-                apfpvLinkManager.setBandwidth(20);
-            }
-            if (apfpvLink != null) apfpvLink.setTxPower(idx);
-            android.widget.Toast.makeText(this, String.format(java.util.Locale.US,
-                "APFPV → DE legal: 5.2 GHz ch40, 20 MHz. 200 mW EIRP − %.0f dB ant = %.0f dBm conducted (TX idx %d, ~%d mW). Verify w/ a meter. Reconnect to apply.",
-                gain, cond, idx, com.openipc.pixelpilot.apfpv.RfLimits.mw(cond)),
-                android.widget.Toast.LENGTH_LONG).show();
-            return true;
-        });
-        m.add("EIRP estimate…").setOnMenuItemClickListener(i -> { showEirpEstimatorDialog(); return true; });
-        // Master phone (with dongle): broadcast a hardcoded SSID so a SECOND phone
-        // (no dongle, ~2 m away) can EIRP-estimate this dongle's output.
-        m.add(vrxBeaconOn ? "VRX beacon (cal): ON — tap to stop" : "VRX beacon (cal): start")
-            .setOnMenuItemClickListener(i -> {
-                if (apfpvLinkManager == null) return true;
-                if (vrxBeaconOn) {
-                    apfpvLinkManager.stopBeaconCal(); vrxBeaconOn = false;
-                    Toast.makeText(this, "VRX beacon stopped", Toast.LENGTH_SHORT).show();
-                } else {
-                    int ch  = getSharedPreferences("pixelpilot", MODE_PRIVATE).getInt("apfpv_channel", 40);
-                    int idx = getSharedPreferences("general", MODE_PRIVATE).getInt("adaptive_tx_power", 20);
-                    vrxBeaconOn = apfpvLinkManager.startBeaconCal(VRX_CAL_SSID, ch, idx);
-                    if (vrxBeaconOn) Toast.makeText(this, String.format(java.util.Locale.US,
-                        "Beaconing \"%s\" ch%d, TX idx %d. On the 2nd phone (no dongle): EIRP estimate → pick \"%s\" → enter ~2 m.",
-                        VRX_CAL_SSID, ch, idx, VRX_CAL_SSID), Toast.LENGTH_LONG).show();
-                }
-                return true;
-            });
-        // WIP: bring the DONGLE up as a Wi-Fi AP (SoftAP) so a second device can associate — the
-        // Jaguar1 ENSWBCN software-beacon path. Uses the configured APFPV SSID+"-AP"/password/channel.
-        // Full HW beacon + client ACK needs the DEVOURER_AP_HWACK gate on (native env).
-        m.add(apModeOn ? "Dongle AP (test): ON — tap to stop" : "Dongle AP (test): start")
-            .setOnMenuItemClickListener(i -> {
-                if (apfpvLinkManager == null) return true;
-                if (apModeOn) {
-                    apfpvLinkManager.stopDongleAp(); apModeOn = false;
-                } else {
-                    String apSsid = getSharedPreferences("pixelpilot", MODE_PRIVATE)
-                            .getString("apfpv_ssid", "OpenIPC") + "-AP";
-                    String apPass = getSharedPreferences("pixelpilot", MODE_PRIVATE)
-                            .getString("apfpv_pass", "12345678");
-                    int ch = getSharedPreferences("pixelpilot", MODE_PRIVATE).getInt("apfpv_channel", 40);
-                    apModeOn = apfpvLinkManager.startDongleAp(apSsid, ch, apPass);
-                    if (apModeOn) Toast.makeText(this, "Dongle AP \"" + apSsid + "\" ch" + ch
-                            + " — scan for it on a 2nd device to test association", Toast.LENGTH_LONG).show();
-                }
-                return true;
-            });
-        m.add("Reconnect").setOnMenuItemClickListener(i -> {
-            if (apfpvLinkManager != null) apfpvLinkManager.refreshAdapters(); return true; });
-        // Auto A-MPDU: the app pushes rtw_ampdu_enable to the VTX to match the active client —
-        // dongle→OFF (can't emit compressed BlockAck; A-MPDU-on collapses it to ~2 Mbps),
-        // phone-Wi-Fi→ON (can BlockAck; aggregation → ~30 Mbps). Toggle to leave the VTX as-is.
-        boolean autoAmpdu = getSharedPreferences("pixelpilot", MODE_PRIVATE).getBoolean("apfpv_auto_ampdu", true);
-        m.add(autoAmpdu ? "Auto A-MPDU: ON (dongle→off · wifi→on)" : "Auto A-MPDU: OFF (VTX left as-is)")
-            .setOnMenuItemClickListener(i -> {
-                boolean cur = getSharedPreferences("pixelpilot", MODE_PRIVATE).getBoolean("apfpv_auto_ampdu", true);
-                getSharedPreferences("pixelpilot", MODE_PRIVATE).edit().putBoolean("apfpv_auto_ampdu", !cur).apply();
-                Toast.makeText(this, !cur
-                    ? "Auto A-MPDU ON — VTX aggregation follows the active client (dongle off / Wi-Fi on)"
-                    : "Auto A-MPDU OFF — VTX rtw_ampdu_enable left untouched", Toast.LENGTH_LONG).show();
-                return true;
-            });
-        // Mode-aware status: dongle has the full funnel (adapter -> connecting ->
-        // connected -> APFPV found/not-found); phone-Wi-Fi only the last stages.
+        // Ground-side link only. VTX settings are the three items above (channel/width, camera
+        // mode, "VTX settings…"). The old per-key SSH pickers (aalink MCS source / threshold /
+        // temp / OSD scale / channel, Cam codec / bitrate / contrast / saturation / luminance,
+        // presets) and the DE-legal / EIRP / beacon-cal / dongle-AP test tools were removed from
+        // the menu: duplicated by the dialog, overridden by aalink (bitrate), or bench-only.
+        SubMenu m = popup.getMenu().addSubMenu("APFPV link");
         String apfpvStatus = (linkMode == LinkModeCoordinator.Mode.APFPV_WIFI)
                 ? "Wi-Fi: " + lastWifiStatus
                 : (apfpvLinkManager != null ? apfpvLinkManager.statusLine() : "—");
         m.add("Status: " + apfpvStatus).setEnabled(false);
         m.add("RSSI: " + (apfpvLink != null ? apfpvLink.getRssi() : -99) + " dBm").setEnabled(false);
+        m.add("SSID / Password…").setOnMenuItemClickListener(i -> { showApfpvCredsDialog(); return true; });
+        m.add("Reconnect").setOnMenuItemClickListener(i -> {
+            if (apfpvLinkManager != null) apfpvLinkManager.refreshAdapters(); return true; });
+        if (linkMode == LinkModeCoordinator.Mode.APFPV) {
+            // Routes 192.168.0.1 through the dongle (VpnService TUN) so the VTX web UI ("Drone →
+            // Settings") opens on the dongle path. The menu's own VTX control doesn't need it.
+            final boolean routeOn = ApfpvVpnService.sRunning;
+            m.add(routeOn ? "VTX web UI via dongle: ON (tap to stop)" : "VTX web UI via dongle: OFF (tap to start)")
+                .setOnMenuItemClickListener(i -> {
+                    if (routeOn) {
+                        ApfpvVpnService.stopRunning();
+                        Toast.makeText(this, "VTX route via dongle: OFF", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Intent consent = VpnService.prepare(this);
+                        if (consent != null) startActivityForResult(consent, 101);   // -> onActivityResult starts it
+                        else {
+                            startServiceIfAllowed(new Intent(this, ApfpvVpnService.class));
+                            Toast.makeText(this, "VTX route via dongle: ON", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                    return true;
+                });
+        }
         if (apfpvLinkManager != null) {
             com.openipc.pixelpilot.apfpv.WlxAdapters wlx = apfpvLinkManager.adapters();
             if (wlx.count() > 1)
@@ -1428,90 +1363,6 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
                     m.add((a.active ? "● " : "○ ") + a.name).setOnMenuItemClickListener(it -> {
                         apfpvLinkManager.selectAdapter(a.name); return true; });
         }
-
-        // APFPV Channel/Width as RANGES, mirroring the air WebUI (aalinkFPV-channel.cgi).
-        // The AP operates on channel RANGES (primary + secondary/center): "36_40" is a
-        // 40 MHz pair with PRIMARY ch36, "36_48" an 80 MHz quad with primary ch36. A
-        // userspace station can't follow a runtime CSA, so it must arm to the AP's EXACT
-        // primary. Picking a bare "40" mismatches (the AP's 40 MHz range is 36_40, primary
-        // 36) -> connects then drops. So each entry sets apfpv_channel to the range's
-        // PRIMARY (lowest 20 MHz channel) + the width; legalApfpvChannel(primary,bw) then
-        // reproduces the AP's exact secondary-offset/center. Labels match the WebUI 1:1 so
-        // you pick the SAME string on both ends. Legal DE 5.2 GHz UNII-1 (5170-5250) only.
-        SubMenu chMenu = popup.getMenu().addSubMenu("APFPV Channel/Width");
-        int curCh = getSharedPreferences("pixelpilot", MODE_PRIVATE).getInt("apfpv_channel", 40);
-        int curBw = getSharedPreferences("pixelpilot", MODE_PRIVATE).getInt("apfpv_bandwidth", 20);
-        chMenu.add("Current: ch" + curCh + " · " + curBw + " MHz").setEnabled(false);
-        final int[][] apfpvRanges = {
-            {36, 20}, {40, 20}, {44, 20}, {48, 20},   // 20 MHz singles
-            {36, 40}, {44, 40},                        // 40 MHz pairs: 36_40, 44_48 (primary = lower)
-            {36, 80},                                  // 80 MHz quad: 36_48 (primary 36)
-        };
-        final String[] apfpvRangeLabels = {
-            "36 (20 MHz)", "40 (20 MHz)", "44 (20 MHz)", "48 (20 MHz)",
-            "36_40 (40 MHz)", "44_48 (40 MHz)", "36_48 (80 MHz)",
-        };
-        for (int r = 0; r < apfpvRanges.length; r++) {
-            final int primary = apfpvRanges[r][0], bw = apfpvRanges[r][1];
-            chMenu.add(apfpvRangeLabels[r]).setOnMenuItemClickListener(i -> {
-                getSharedPreferences("pixelpilot", MODE_PRIVATE).edit()
-                    .putInt("apfpv_channel", primary).putInt("apfpv_bandwidth", bw).apply();
-                if (apfpvLinkManager != null) {
-                    apfpvLinkManager.setChannel(primary);
-                    apfpvLinkManager.setBandwidth(bw);
-                    apfpvLinkManager.refreshAdapters();   // reconnect to apply
-                }
-                Toast.makeText(this, String.format(java.util.Locale.US,
-                    "APFPV → primary ch%d · %d MHz. Set the SAME range on the air WebUI. Reconnecting…",
-                    primary, bw), Toast.LENGTH_LONG).show();
-                return true;
-            });
-        }
-
-        // aalink keys — each its OWN top-level submenu, exactly like Channel/Bandwidth
-        pickString(popup, "aalink MCS source", cfg.mcsSource,
-            new String[]{"lowest","highest","both","uplink","downlink"},
-            v -> { cfg.mcsSource = v; saveApfpv(cfg); ssh.setAalink("MCS_SOURCE", v, airFb("aalink MCS source")); });
-        pickInt(popup, "aalink Throughput %", cfg.throughputPct, 10, 100, 5,
-            v -> { cfg.throughputPct = v; saveApfpv(cfg); ssh.setAalink("THROUGHPUT_PCT", String.valueOf(v), airFb("aalink Throughput %")); });
-        // SCALE_TX_POWER: verified from greg10.2 aalink binary — the per-MCS PWR
-        // table is multiplied by this value ONLY when it is < 1.0. Any value >= 1.0
-        // is ignored (the code skips the multiply loop; no scale-up is possible).
-        // Free numeric entry, clamped to [0, 1]: 0 disables, values < 1.0 reduce the
-        // commanded TX power index proportionally (peak PWR_EU 2800 x 0.74 = ~2072).
-        pickDoubleEntry(popup, "aalink TX power scale (0-1; <1.0 reduces power)",
-            cfg.scaleTxPower, 0.0, 1.0,
-            v -> { cfg.scaleTxPower = v; saveApfpv(cfg); ssh.setAalink("SCALE_TX_POWER", String.valueOf(v), airFb("aalink TX power scale")); });
-        pickInt(popup, "aalink Threshold shift", cfg.threshShift, -10, 10, 1,
-            v -> { cfg.threshShift = v; saveApfpv(cfg); ssh.setAalink("THRESH_SHIFT", String.valueOf(v), airFb("aalink Threshold shift")); });
-        pickInt(popup, "aalink High temp", cfg.highTemp, 70, 110, 5,
-            v -> { cfg.highTemp = v; saveApfpv(cfg); ssh.setAalink("HIGH_TEMP", String.valueOf(v), airFb("aalink High temp")); });
-        pickDouble(popup, "aalink OSD scale", cfg.osdScale, new double[]{0.5,0.8,1.0,1.2,1.5},
-            v -> { cfg.osdScale = v; saveApfpv(cfg); ssh.setAalink("OSD_SCALE", String.valueOf(v), airFb("aalink OSD scale")); });
-        pickInt(popup, "aalink channel", cfg.aalinkChannel, 36, 48, 4,
-            v -> { cfg.aalinkChannel = v; saveApfpv(cfg); ssh.setAalink("channel", String.valueOf(v), airFb("aalink channel")); });
-
-        // air camera — each its own top-level submenu
-        com.openipc.pixelpilot.apfpv.AirCameraSettings c = new com.openipc.pixelpilot.apfpv.AirCameraSettings();
-        pickFromList(popup, "Cam Resolution", c.size, com.openipc.pixelpilot.apfpv.AirCameraSettings.SIZES,
-            v -> ssh.setSize(v,airFb("Cam Resolution")));
-        pickFromList(popup, "Cam FPS", String.valueOf(c.fps), com.openipc.pixelpilot.apfpv.AirCameraSettings.FPS,
-            v -> ssh.setFps(Integer.parseInt(v),airFb("Cam FPS")));
-        pickFromList(popup, "Cam Codec", c.codec, com.openipc.pixelpilot.apfpv.AirCameraSettings.CODECS,
-            v -> ssh.setCodec(v,airFb("Cam Codec")));
-        pickInt(popup, "Cam Bitrate kbps", c.bitrateKbps, 1024, 30720, 1024, v -> ssh.setBitrate(v,airFb("Cam Bitrate")));
-        pickInt(popup, "Cam GOP", c.gopSize, 0, 10, 1, v -> ssh.setGop(v,airFb("Cam GOP")));
-        pickInt(popup, "Cam Contrast", c.contrast, 0, 100, 10, v -> ssh.setContrast(v,airFb("Cam Contrast")));
-        pickInt(popup, "Cam Saturation", c.saturation, 0, 100, 10, v -> ssh.setSaturation(v,airFb("Cam Saturation")));
-        pickInt(popup, "Cam Luminance", c.luminance, 0, 100, 10, v -> ssh.setLuminance(v,airFb("Cam Luminance")));
-
-        // presets — top-level submenu
-        SubMenu pr = popup.getMenu().addSubMenu("APFPV presets");
-        com.openipc.pixelpilot.apfpv.AirPresets presets = new com.openipc.pixelpilot.apfpv.AirPresets();
-        if (presets.list().isEmpty()) pr.add("(sync from OpenIPC/fpv-presets)").setEnabled(false);
-        else for (com.openipc.pixelpilot.apfpv.AirPresets.Preset p : presets.list())
-            pr.add(p.name).setOnMenuItemClickListener(i -> {
-                presets.apply(p, true, ssh, airFb("Preset")); return true; });
     }
 
     // ---- gs-style value pickers: ONE submenu per parameter, exactly like the
@@ -3096,6 +2947,7 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
         lastVideoW = videoW;
         lastVideoH = videoH;
         if (videoW > 0 && videoH > 0) { dvrCapW = videoW; dvrCapH = videoH; }  // last-valid for DVR
+        if (videoW > 0 && videoH > 0) { AalinkStats.videoW = videoW; AalinkStats.videoH = videoH; }  // aalink top bar
 
         Log.d(TAG, "Set resolution: " + videoW + "x" + videoH);
 
@@ -3236,6 +3088,7 @@ public class VideoActivity extends AppCompatActivity implements IVideoParamsChan
             // uses; fall back to lastVideoW only if the player is gone.
             int statW = (videoPlayer != null && videoPlayer.getVideoWidth()  > 0) ? videoPlayer.getVideoWidth()  : lastVideoW;
             int statH = (videoPlayer != null && videoPlayer.getVideoHeight() > 0) ? videoPlayer.getVideoHeight() : lastVideoH;
+            if (statW > 0 && statH > 0) { AalinkStats.videoW = statW; AalinkStats.videoH = statH; }  // aalink top bar
             // Bitrate: currentKiloBitsPerSecond is already kbps. The old code divided by 1000 in BOTH
             // branches, so e.g. 600 kbps printed as "0.6Kpbs" (and "Kpbs" was a typo). Only the Mbps
             // branch should divide.

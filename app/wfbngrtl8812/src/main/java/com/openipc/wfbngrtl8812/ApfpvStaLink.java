@@ -105,6 +105,15 @@ public class ApfpvStaLink {
         return (a != null && a.nativeStaLink != 0L) ? nativeStaLeaseIp(a.nativeStaLink) : 0;
     }
 
+    /** One TCP request/response to the VTX over the dongle's own IP stack (no VPN TUN): VTX
+     *  control - air_man_ap (12355) and the aalinkFPV web API (80). Blocking: call off the UI
+     *  thread. Returns the response, or null if there was no answer / no link. */
+    public static native byte[] nativeStaTcpRequest(long inst, String ip, int port, byte[] data, int timeoutMs);
+    public static byte[] tcpRequest(String ip, int port, byte[] data, int timeoutMs) {
+        ApfpvStaLink a = active;
+        return (a != null && a.nativeStaLink != 0L) ? nativeStaTcpRequest(a.nativeStaLink, ip, port, data, timeoutMs) : null;
+    }
+
     // ---- NEW native surface (cf. WfbNgLink.nativeRun) -----------------------
     // Carries CREDENTIALS — the thing WfbNgLink never needed.
     public static native long nativeStaInitialize(Context context);

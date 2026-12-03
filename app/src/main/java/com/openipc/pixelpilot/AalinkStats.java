@@ -36,6 +36,9 @@ public final class AalinkStats {
     public volatile int up = -1, down = -1, mcs = -1, kbps = -1, bw = -1, ch = -1, txpwr = -1, q = -1;
     // Real streamed fps (venc) + SoC temperature (°C) — appended by the VTX aalink_udp relay.
     public volatile int fps = -1, tempC = -1;
+    // Decoded stream resolution (from the SPS, via VideoActivity.onVideoRatioChanged): shown before
+    // the fps so the bar reads like the camera modes ("1080p 90fps", "816p 120fps").
+    public static volatile int videoW = 0, videoH = 0;
     // aalink's WARNING-class signals. These were reaching us all along in aalink_ext.msg but had no
     // case in parse(), so they fell through `default: break;` and never surfaced anywhere -- the
     // Windows GS shows them, Android silently dropped them. antenna_mismatch is aalink's own
@@ -159,7 +162,9 @@ public final class AalinkStats {
                 + "LQ up:" + pct(up) + " dn:" + pct(down)
                 + " | MCS:" + (mcs < 0 ? "--" : mcs)
                 + " | " + (kbps < 0 ? "--" : kbps) + "kbps"
-                + (fps < 0 ? "" : " | " + fps + "fps")
+                + (videoH > 0 || fps >= 0 ? " |" : "")
+                + (videoH > 0 ? " " + videoH + "p" : "")
+                + (fps < 0 ? "" : " " + fps + "fps")
                 + (cuts > 0 ? " | cuts:" + cuts : "")   // matches aalink's own " | cuts:%d"
                 + " | Ch:" + (ch < 0 ? "--" : ch) + "-" + (bw < 0 ? "--" : bw) + "mhz"
                 + " | tx" + (txpwr < 0 ? "--" : txpwr) + "dBm"
